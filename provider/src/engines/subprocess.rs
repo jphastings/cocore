@@ -701,6 +701,22 @@ impl SubprocessEngine {
         if let Some(p) = request.top_p {
             body["top_p"] = serde_json::json!(p);
         }
+        if let Some(schema) = &request.output_schema {
+            // OpenAI structured-outputs shape; vllm-mlx's
+            // `/v1/chat/completions` constrains decoding to the schema's
+            // grammar. `strict` asks the backend to enforce (not merely
+            // hint) the schema; a backend that can't rejects the request,
+            // which surfaces as an engine error rather than silently
+            // unconstrained output.
+            body["response_format"] = serde_json::json!({
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "cocore_output",
+                    "strict": true,
+                    "schema": schema,
+                },
+            });
+        }
         Ok(body)
     }
 
@@ -944,6 +960,10 @@ impl Engine for SubprocessEngine {
         self.is_alive()
     }
 
+    fn supports_structured_output(&self) -> bool {
+        true
+    }
+
     fn terminate(&self) {
         self.terminate_child();
     }
@@ -1102,5 +1122,42 @@ mod tests {
             .collect();
         assert_eq!(reasoning, "why");
         assert_eq!(content, "because");
+    }
+
+    fn chat_request(output_schema: Option<serde_json::Value>) -> GenerateRequest {
+        GenerateRequest {
+            model: "m".into(),
+            messages: vec![crate::engines::Message {
+                role: "user".into(),
+                content: "hi".into(),
+            }],
+            max_tokens: 8,
+            temperature: None,
+            top_p: None,
+            output_schema,
+        }
+    }
+
+    #[test]
+    fn chat_body_omits_response_format_without_a_schema() {
+        let body = SubprocessEngine::build_chat_body(&chat_request(None), false).unwrap();
+        assert!(body.get("response_format").is_none());
+    }
+
+    #[test]
+    fn chat_body_carries_the_schema_as_strict_json_schema_response_format() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "required": ["answer"],
+            "properties": { "answer": { "type": "string" } },
+        });
+        let body =
+            SubprocessEngine::build_chat_body(&chat_request(Some(schema.clone())), true).unwrap();
+        let rf = body
+            .get("response_format")
+            .expect("response_format present");
+        assert_eq!(rf["type"], "json_schema");
+        assert_eq!(rf["json_schema"]["strict"], true);
+        assert_eq!(rf["json_schema"]["schema"], schema);
     }
 }

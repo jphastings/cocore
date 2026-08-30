@@ -909,6 +909,7 @@ async fn handle_inference_request_inner(
         max_tokens: req.max_tokens_out,
         temperature: None,
         top_p: None,
+        output_schema: req.output_schema.clone(),
     };
 
     // Look up the engine for the requested model. A miss means the
@@ -971,6 +972,65 @@ async fn handle_inference_request_inner(
             };
         }
     };
+
+    // A schema-constrained job must never be served unconstrained. The
+    // advisor's matchmaking already filters on the advertised
+    // `structured_output_models`, but an old advisor (or capability drift
+    // between register and dispatch) could still land a schema-bearing job
+    // on an engine that can't enforce it — reject with a sealed error
+    // chunk rather than billing the requester for output that ignores
+    // their constraint.
+    if request.output_schema.is_some() && !engine.supports_structured_output() {
+        tracing::warn!(
+            model = %req.model,
+            engine = engine.name(),
+            session_id = %session_id,
+            "schema-constrained job routed to an engine without structured-output support",
+        );
+        let err = format!(
+            "[cocore provider] model '{}' on this provider cannot enforce an output schema (engine '{}' has no structured-output support).",
+            req.model,
+            engine.name(),
+        );
+        let err_ct = match ctx
+            .encryption
+            .seal_to(&req.requester_pub_key, err.as_bytes())
+        {
+            Ok(ct) => ct,
+            Err(e) => {
+                tracing::warn!(error = %e, session_id = %session_id, "failed to seal schema-unsupported error");
+                return Vec::new();
+            }
+        };
+        let mut collected = Vec::new();
+        push_frame(
+            live_tx.as_ref(),
+            &mut collected,
+            AdvisorMessage::InferenceChunk(InferenceChunk {
+                session_id: session_id.clone(),
+                seq: 0,
+                channel: ChunkChannel::Content,
+                ciphertext: err_ct,
+            }),
+        );
+        push_frame(
+            live_tx.as_ref(),
+            &mut collected,
+            AdvisorMessage::InferenceComplete(InferenceComplete {
+                session_id,
+                tokens_in: 0,
+                tokens_out: 0,
+                receipt_uri: String::new(),
+                receipt_commit_rev: None,
+                receipt_commit_cid: None,
+            }),
+        );
+        return if live_tx.is_some() {
+            Vec::new()
+        } else {
+            collected
+        };
+    }
 
     let mut collected = Vec::new();
 
@@ -1932,6 +1992,7 @@ mod tests {
             max_tokens_out: 16,
             ciphertext: ct,
             session_id: "session-1".into(),
+            output_schema: None,
             nonce: None,
             attestation_cid: None,
         };
@@ -1968,6 +2029,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn schema_constrained_job_on_an_unsupporting_engine_is_rejected_sealed() {
+        let signer = load_or_create_identity().unwrap();
+        let provider_kp = fresh_keypair();
+        let requester_kp = fresh_keypair();
+        let pds = fake_pds();
+        let engines = stub_registry();
+        let cx = ctx(&*signer, &provider_kp, &pds, None, &engines);
+        let ct = requester_kp
+            .seal_to(&provider_kp.public_key_b64(), b"constrained prompt")
+            .unwrap();
+        let req = InferenceRequest {
+            job_uri: "at://did:plc:requester/dev.cocore.compute.job/xyz".into(),
+            job_cid: None,
+            requester_did: "did:plc:requester".into(),
+            requester_pub_key: requester_kp.public_key_b64(),
+            model: "stub".into(),
+            max_tokens_out: 16,
+            ciphertext: ct,
+            session_id: "schema-1".into(),
+            // The stub engine has no structured-output support, so the job
+            // must be refused rather than served unconstrained.
+            output_schema: Some(serde_json::json!({ "type": "object" })),
+            nonce: None,
+            attestation_cid: None,
+        };
+        let replies = handle_inference_request(req, &cx).await;
+        assert_eq!(replies.len(), 2, "one sealed error chunk + complete");
+        match &replies[0] {
+            AdvisorMessage::InferenceChunk(c) => {
+                let opened = requester_kp
+                    .open_from(&provider_kp.public_key_b64(), &c.ciphertext)
+                    .expect("requester opens error chunk");
+                let text = String::from_utf8(opened).unwrap();
+                assert!(
+                    text.contains("output schema"),
+                    "error should name the schema constraint, got: {text}"
+                );
+            }
+            other => panic!("expected sealed error chunk first, got {other:?}"),
+        }
+        match &replies[1] {
+            AdvisorMessage::InferenceComplete(c) => {
+                assert_eq!(c.tokens_out, 0, "no billable output for a refused job");
+                assert!(c.receipt_uri.is_empty());
+            }
+            other => panic!("expected InferenceComplete last, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
     async fn handle_inference_request_drops_undecryptable_ciphertext() {
         let signer = load_or_create_identity().unwrap();
         let provider_kp = fresh_keypair();
@@ -1985,6 +2096,7 @@ mod tests {
             // Garbage bytes — won't decrypt.
             ciphertext: vec![0u8; 64],
             session_id: "bad".into(),
+            output_schema: None,
             nonce: None,
             attestation_cid: None,
         };
@@ -2021,6 +2133,7 @@ mod tests {
             max_tokens_out: 4,
             ciphertext: ct,
             session_id: "publish-fails".into(),
+            output_schema: None,
             nonce: None,
             attestation_cid: None,
         };

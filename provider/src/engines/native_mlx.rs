@@ -313,6 +313,7 @@ mod tests {
             max_tokens: 48,
             temperature: None,
             top_p: None,
+            output_schema: None,
         };
         let mut streamed = String::new();
         let resp = eng

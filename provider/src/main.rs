@@ -1433,6 +1433,11 @@ async fn cmd_serve(
         // engine failed to load, so the central matchmaker can note a
         // degraded machine instead of just seeing a short supportedModels.
         engine_fault: provider_record.engineFault.clone(),
+        // The subset of supported_models whose engine can enforce a
+        // requester-supplied output JSON Schema — the advisor routes
+        // schema-bearing dispatches only to machines advertising the model
+        // here.
+        structured_output_models: Some(engines.structured_models()),
         cd_hash: register_cd_hash,
         tier: register_tier,
         // The measured agent's APNs device token, when the push host registered

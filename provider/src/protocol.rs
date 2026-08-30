@@ -163,6 +163,14 @@ pub struct Register {
     /// eligibility from cdHash ∈ known-good + challenge-verified SIP. Additive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
+    /// The subset of `supported_models` whose engine can enforce a
+    /// requester-supplied output JSON Schema via constrained decoding.
+    /// The advisor exposes this on `/providers` so schema-bearing
+    /// dispatches route only to machines that can honor the constraint.
+    /// Additive — old advisors ignore it; absent (old agents) means "no
+    /// structured-output support", so schema-bearing jobs skip them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_output_models: Option<Vec<String>>,
     /// APNs device token (hex) for this machine's measured agent process, when
     /// it could register for remote notifications (a logged-in GUI session with
     /// the push entitlement). Lets the advisor send the APNs code-identity
@@ -213,6 +221,14 @@ pub struct InferenceRequest {
     pub max_tokens_out: u32,
     pub ciphertext: Vec<u8>, // sealed plaintext prompt, base64-decoded by the wire layer
     pub session_id: String,
+    /// Optional JSON Schema (draft 2020-12) the requester constrained the
+    /// output to. When present, the engine must enforce it via constrained
+    /// decoding (`response_format` on the OpenAI-compatible backend); a
+    /// provider whose engine cannot enforce it rejects the job with a
+    /// sealed error chunk rather than serving unconstrained output.
+    /// Additive — absent = unconstrained (existing behavior).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<serde_json::Value>,
     /// Confidential tier: the requester's fresh nonce. When present, the
     /// provider mints a per-request ephemeral key and returns a `SessionKey`
     /// signed over this nonce before serving. Additive — absent = best-effort.

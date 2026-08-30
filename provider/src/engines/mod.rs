@@ -112,6 +112,21 @@ impl EngineRegistry {
             .collect()
     }
 
+    /// Model ids whose engine is [`ready`](Engine::ready) AND can enforce a
+    /// requester-supplied output JSON Schema
+    /// ([`supports_structured_output`](Engine::supports_structured_output)).
+    /// This is the set the Register frame advertises as
+    /// `structured_output_models`, so the advisor only routes
+    /// schema-bearing jobs to machines that can honor the constraint.
+    /// Always a subset of [`live_models`](Self::live_models).
+    pub fn structured_models(&self) -> Vec<String> {
+        self.by_model
+            .iter()
+            .filter(|(_, e)| e.ready() && e.supports_structured_output())
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
     /// Snapshot of every registered engine as `(model_id, engine)`
     /// pairs. The cloned `Arc`s are `Send + 'static`, so the serve loop
     /// can move them into a `spawn_blocking` health check (which calls
@@ -163,6 +178,11 @@ pub struct GenerateRequest {
     pub max_tokens: u32,
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
+    /// Optional JSON Schema the output must conform to. Only meaningful on
+    /// engines whose [`supports_structured_output`](Engine::supports_structured_output)
+    /// is true — the caller must check before dispatching; engines are
+    /// allowed to ignore the field otherwise.
+    pub output_schema: Option<serde_json::Value>,
 }
 
 /// Result of a non-streaming inference call.
@@ -498,6 +518,17 @@ pub trait Engine: Send + Sync {
     /// backend can stream token deltas natively.
     fn generate_once(&self, request: &GenerateRequest) -> Result<GenerateResponse>;
 
+    /// True when this engine can enforce a requester-supplied output JSON
+    /// Schema ([`GenerateRequest::output_schema`]) via constrained decoding.
+    /// The default is `false` — correct for the stub and any backend without
+    /// grammar-constrained generation. An engine returning `true` MUST pass
+    /// the schema to its backend such that emitted tokens cannot leave the
+    /// schema's grammar; silently ignoring the field is never acceptable
+    /// (the requester pays for output they asked to be constrained).
+    fn supports_structured_output(&self) -> bool {
+        false
+    }
+
     /// True iff this engine processes the plaintext prompt ENTIRELY inside the
     /// measured provider binary — no owner-controlled subprocess, interpreter,
     /// or IPC the attestation doesn't cover. This is the load-bearing
@@ -698,6 +729,9 @@ mod tests {
         fn ready(&self) -> bool {
             self.alive.load(Ordering::SeqCst)
         }
+        fn supports_structured_output(&self) -> bool {
+            true
+        }
         fn generate_once(&self, _request: &GenerateRequest) -> Result<GenerateResponse> {
             Ok(GenerateResponse {
                 text: String::new(),
@@ -705,6 +739,25 @@ mod tests {
                 tokens_out: 0,
             })
         }
+    }
+
+    #[test]
+    fn structured_models_is_the_live_and_capable_subset() {
+        let mut reg = EngineRegistry::new();
+        // Stub: always ready, no structured-output support.
+        reg.register("stub", Arc::new(stub::StubEngine));
+        let capable = Arc::new(FlakyEngine {
+            alive: AtomicBool::new(true),
+        });
+        reg.register("capable-model", capable.clone());
+
+        // Capable + ready → advertised; the stub never is.
+        assert_eq!(reg.structured_models(), vec!["capable-model".to_string()]);
+
+        // A dead child stops being advertised even though it stays capable —
+        // structured_models is always a subset of live_models.
+        capable.alive.store(false, Ordering::SeqCst);
+        assert!(reg.structured_models().is_empty());
     }
 
     #[test]
