@@ -53,14 +53,23 @@ interface JobBody {
    *  `targetProviderDid` is also set. Lets the console route a "test this
    *  machine" probe at exactly one of an owner's machines. */
   targetMachineId?: string;
+  /** Optional: JSON Schema the model's output must conform to. Relayed
+   *  opaquely on the `inference_request` frame; the provider's engine
+   *  enforces it via constrained decoding, and rejects (sealed) when it
+   *  can't. The advisor only shape/size-checks — the AppView edge did the
+   *  meta-schema validation, and the provider is authoritative. */
+  outputSchema?: Record<string, unknown>;
 }
 
 interface ParsedJob {
   ok: true;
-  body: Required<Omit<JobBody, "jobCid" | "targetProviderDid" | "targetMachineId">> & {
+  body: Required<
+    Omit<JobBody, "jobCid" | "targetProviderDid" | "targetMachineId" | "outputSchema">
+  > & {
     jobCid?: string;
     targetProviderDid?: string;
     targetMachineId?: string;
+    outputSchema?: Record<string, unknown>;
   };
 }
 
@@ -121,6 +130,22 @@ function parseJobBody(input: unknown, generateId: () => string): ParsedJob | Par
   if (b["targetMachineId"] !== undefined && typeof b["targetMachineId"] !== "string") {
     return { ok: false, status: 400, error: "targetMachineId must be a string when provided" };
   }
+  const outputSchema = b["outputSchema"];
+  if (outputSchema !== undefined) {
+    if (outputSchema === null || typeof outputSchema !== "object" || Array.isArray(outputSchema)) {
+      return { ok: false, status: 400, error: "outputSchema must be a JSON object when provided" };
+    }
+    // Shape/size only — the AppView edge already meta-schema-validated,
+    // and the provider fails closed on a schema its engine can't enforce.
+    // The cap mirrors @cocore/sdk's MAX_OUTPUT_SCHEMA_BYTES.
+    if (JSON.stringify(outputSchema).length > MAX_OUTPUT_SCHEMA_BYTES) {
+      return {
+        ok: false,
+        status: 400,
+        error: `outputSchema exceeds ${MAX_OUTPUT_SCHEMA_BYTES} bytes`,
+      };
+    }
+  }
   return {
     ok: true,
     body: {
@@ -135,6 +160,7 @@ function parseJobBody(input: unknown, generateId: () => string): ParsedJob | Par
       targetProviderDid:
         typeof b["targetProviderDid"] === "string" ? b["targetProviderDid"] : undefined,
       targetMachineId: typeof b["targetMachineId"] === "string" ? b["targetMachineId"] : undefined,
+      outputSchema: outputSchema as Record<string, unknown> | undefined,
     },
   };
 }
@@ -143,6 +169,13 @@ function parseJobBody(input: unknown, generateId: () => string): ParsedJob | Par
  *  dispatch), so an unbounded read is a trivial memory-exhaustion DoS. A
  *  sealed prompt + metadata is comfortably under 1 MiB. */
 const MAX_BODY_BYTES = 1024 * 1024;
+
+/** Cap on a serialized `outputSchema`. Keeps the 1 MiB body budget for
+ *  the sealed prompt. Mirrors `MAX_OUTPUT_SCHEMA_BYTES` in
+ *  @cocore/sdk/output-schema (not imported: that module pulls in Ajv,
+ *  which the advisor deliberately doesn't run — it never compiles
+ *  schemas, it relays them). */
+const MAX_OUTPUT_SCHEMA_BYTES = 32 * 1024;
 
 async function readBody(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
@@ -254,6 +287,28 @@ async function selectProvider(
     }
   }
 
+  // A schema-constrained job can only go to a machine whose engine can
+  // enforce the schema for this model. Fail closed with a distinct error
+  // rather than routing to a machine that would serve unconstrained
+  // output (old agents advertise no structuredOutputModels, so they're
+  // excluded here automatically).
+  if (job.outputSchema) {
+    candidates = candidates.filter((m) =>
+      job.model
+        ? m.structuredOutputModels.includes(job.model)
+        : m.structuredOutputModels.length > 0,
+    );
+    if (candidates.length === 0) {
+      return {
+        kind: "error",
+        status: 503,
+        error: job.model
+          ? `no connected provider can enforce an output schema for model '${job.model}'`
+          : "no connected provider can enforce an output schema",
+      };
+    }
+  }
+
   // Spread load across an owner's capable machines. The candidate list
   // arrives sorted freshest-heartbeat-first, and the preflight loop below
   // dispatches to the first responder — so a burst of near-simultaneous
@@ -352,6 +407,7 @@ function dispatch(
     max_tokens_out: job.maxTokensOut,
     ciphertext: job.ciphertext,
     session_id: job.sessionId,
+    ...(job.outputSchema ? { output_schema: job.outputSchema } : {}),
   } as InferenceRequest & { type: "inference_request" };
 
   try {

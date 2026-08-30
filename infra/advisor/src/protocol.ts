@@ -34,6 +34,12 @@ export interface Register {
   chip: string;
   ram_gb: number;
   supported_models: string[];
+  /** Subset of `supported_models` whose engine can enforce a
+   *  requester-supplied output JSON Schema via constrained decoding.
+   *  Exposed on `/providers` so schema-bearing dispatches route only to
+   *  machines that can honor the constraint. Additive — absent (old
+   *  agents) means no structured-output support. */
+  structured_output_models?: string[];
   encryption_pub_key: string;
   attestation_pub_key: string;
   attestation_uri: string;
@@ -121,6 +127,10 @@ export interface InferenceRequest {
   max_tokens_out: number;
   ciphertext: number[] | string;
   session_id: string;
+  /** Optional JSON Schema the requester constrained the output to. The
+   *  advisor relays it opaquely; the provider's engine enforces it via
+   *  constrained decoding. Additive — absent = unconstrained. */
+  output_schema?: Record<string, unknown>;
 }
 
 interface InferenceChunk {

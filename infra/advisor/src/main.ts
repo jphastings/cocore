@@ -259,6 +259,10 @@ async function main(): Promise<void> {
             chip: p.chip,
             ramGb: p.ramGb,
             supportedModels: p.supportedModels,
+            // Which of supportedModels can enforce a requester-supplied
+            // output JSON Schema. Dispatchers filter on this when the
+            // request carries an outputSchema.
+            structuredOutputModels: p.structuredOutputModels,
             encryptionPubKey: p.encryptionPubKey,
             attestationUri: p.attestationUri,
             lastSeen: new Date(p.lastSeen).toISOString(),

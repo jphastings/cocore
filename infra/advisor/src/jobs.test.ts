@@ -63,6 +63,9 @@ function fakeProvider(
   /** Per-machine id. Defaults to one derived from the DID; pass an
    *  explicit value to stand up two machines under the SAME did. */
   machineId = `${did}#m`,
+  /** Models whose engine can enforce an output JSON Schema. Defaults to
+   *  none — the old-agent posture, which schema-bearing jobs must skip. */
+  structuredOutputModels: string[] = [],
 ): { sent: AdvisorMessage[]; machineId: string; close: () => void } {
   const sent: AdvisorMessage[] = [];
   registry.upsert(
@@ -73,6 +76,7 @@ function fakeProvider(
       chip: "fake-chip",
       ram_gb: 8,
       supported_models: [],
+      structured_output_models: structuredOutputModels,
       encryption_pub_key: encryptionPubKey,
       attestation_pub_key: "fake-attest",
       attestation_uri: "",
@@ -271,6 +275,71 @@ describe("POST /jobs", () => {
     expect(lines[1]).toContain('"seq":0');
     expect(lines[2]).toContain("event: complete");
     expect(lines[2]).toContain('"receiptUri":"at://receipt"');
+  });
+
+  it("relays outputSchema opaquely on the inference_request frame", async () => {
+    const fp = fakeProvider(h.registry, "did:plc:structured", "pub-s", true, undefined, ["stub"]);
+    const schema = { type: "object", required: ["answer"] };
+
+    const linesP = readSseLines(`${h.url}/jobs`, {
+      jobUri: "at://job",
+      requesterDid: "did:plc:requester",
+      requesterPubKey: "req-pub",
+      model: "stub",
+      maxTokensOut: 32,
+      ciphertext: [1, 2, 3],
+      outputSchema: schema,
+    });
+
+    await vi.waitFor(() => expect(fp.sent.length).toBeGreaterThan(0), { timeout: 1_000 });
+    const sent = fp.sent[0];
+    if (!sent || sent.type !== "inference_request") throw new Error("expected inference_request");
+    expect(sent.output_schema).toEqual(schema);
+
+    h.sessions.complete("test-session", { tokensIn: 1, tokensOut: 1, receiptUri: "at://r" });
+    await linesP;
+  });
+
+  it("503s a schema-constrained job when no machine can enforce it", async () => {
+    // Connected + attested, but advertises no structured-output support
+    // (the old-agent posture) — must NOT be handed a schema-bearing job.
+    fakeProvider(h.registry, "did:plc:legacy", "pub-legacy");
+    const resp = await fetch(`${h.url}/jobs`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jobUri: "at://x",
+        requesterDid: "did:plc:requester",
+        requesterPubKey: "abcd",
+        model: "stub",
+        maxTokensOut: 10,
+        ciphertext: "QQ==",
+        outputSchema: { type: "object" },
+      }),
+    });
+    expect(resp.status).toBe(503);
+    const j = (await resp.json()) as { error: string };
+    expect(j.error).toMatch(/cannot|can enforce|output schema/);
+  });
+
+  it("400s a non-object outputSchema", async () => {
+    fakeProvider(h.registry, "did:plc:any", "pub-any");
+    for (const bad of [true, "schema", 42, ["a"]]) {
+      const resp = await fetch(`${h.url}/jobs`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jobUri: "at://x",
+          requesterDid: "did:plc:requester",
+          requesterPubKey: "abcd",
+          model: "stub",
+          maxTokensOut: 10,
+          ciphertext: "QQ==",
+          outputSchema: bad,
+        }),
+      });
+      expect(resp.status).toBe(400);
+    }
   });
 
   it("preflights and fails over from an unresponsive provider to a live one", async () => {
