@@ -19,6 +19,7 @@
 // The two transports have the same surface so callers don't care
 // which one they got.
 
+import { outputSchemaCommitment } from "./output-schema.ts";
 import type {
   IndexedRecord,
   JobRecord,
@@ -129,6 +130,7 @@ export interface PublishJobInputs {
   model: string;
   inputCommitment: string;
   inputCipherURL?: string;
+  outputSchemaCommitment?: string;
   maxTokensOut: number;
   priceCeiling: Money;
   acceptedTrustLevel?: TrustLevel;
@@ -185,6 +187,9 @@ export async function publishJob(args: {
     expiresAt: args.inputs.expiresAt ?? new Date(now.getTime() + 3600_000).toISOString(),
     createdAt: now.toISOString(),
     ...(args.inputs.inputCipherURL ? { inputCipherURL: args.inputs.inputCipherURL } : {}),
+    ...(args.inputs.outputSchemaCommitment
+      ? { outputSchemaCommitment: args.inputs.outputSchemaCommitment }
+      : {}),
     ...(args.inputs.acceptedProviders ? { acceptedProviders: args.inputs.acceptedProviders } : {}),
     ...(args.inputs.acceptedExchanges ? { acceptedExchanges: args.inputs.acceptedExchanges } : {}),
   };
@@ -203,6 +208,11 @@ export interface SubmitJobInputs {
   priceCeiling: Money;
   exchangeDid: string;
   acceptedTrustLevel?: TrustLevel;
+  /** Optional JSON Schema the output must conform to. The caller is
+   *  expected to have validated it (see `validateOutputSchema`); this
+   *  helper only stamps its commitment onto the job record — the schema
+   *  itself travels to the provider on the dispatch path, not on-chain. */
+  outputSchema?: Record<string, unknown>;
 }
 
 export interface SubmittedJob {
@@ -222,6 +232,9 @@ export async function submitJob(args: {
   inputs: SubmitJobInputs;
 }): Promise<SubmittedJob> {
   const inputCommitment = await sha256Hex(new TextEncoder().encode(args.inputs.prompt));
+  const outputSchemaCommitmentHex = args.inputs.outputSchema
+    ? await outputSchemaCommitment(args.inputs.outputSchema)
+    : undefined;
   const authorization = await publishPaymentAuthorization({
     transport: args.transport,
     requesterDid: args.requesterDid,
@@ -242,6 +255,7 @@ export async function submitJob(args: {
       acceptedTrustLevel: args.inputs.acceptedTrustLevel,
       acceptedExchanges: [args.inputs.exchangeDid],
       paymentAuthorization: authorization.ref,
+      ...(outputSchemaCommitmentHex ? { outputSchemaCommitment: outputSchemaCommitmentHex } : {}),
     },
   });
   return { authorization, job };

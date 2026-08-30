@@ -4,6 +4,7 @@
 // repo/collection/record on the wire.
 
 import { describe, expect, it } from "vitest";
+import { outputSchemaCommitment } from "./output-schema.ts";
 import {
   BridgeRecordTransport,
   PdsRecordTransport,
@@ -127,6 +128,25 @@ describe("submitJob", () => {
     expect(result.job.record.inputCommitment).toBe(expectedCommitment);
     expect(result.job.record.paymentAuthorization).toEqual(result.authorization.ref);
     expect(result.job.record.acceptedExchanges).toEqual([EXCHANGE]);
+    expect(result.job.record.outputSchemaCommitment).toBeUndefined();
+  });
+
+  it("stamps outputSchemaCommitment when an outputSchema is supplied", async () => {
+    const t = new CapturingTransport();
+    const schema = { type: "object", required: ["answer"] };
+    const result = await submitJob({
+      transport: t,
+      requesterDid: REQUESTER,
+      inputs: {
+        model: "test-model",
+        prompt: "hello",
+        maxTokensOut: 256,
+        priceCeiling: { amount: 100, currency: "USD" },
+        exchangeDid: EXCHANGE,
+        outputSchema: schema,
+      },
+    });
+    expect(result.job.record.outputSchemaCommitment).toBe(await outputSchemaCommitment(schema));
   });
 });
 

@@ -119,6 +119,9 @@ export interface JobRecord {
   model: string;
   inputCommitment: string;
   inputCipherURL?: string;
+  /** SHA-256 (lowercase hex) over the canonical bytes of the JSON Schema
+   *  the output was constrained to. Absent = unconstrained output. */
+  outputSchemaCommitment?: string;
   maxTokensOut: number;
   priceCeiling: Money;
   acceptedProviders?: string[];
