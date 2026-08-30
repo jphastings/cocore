@@ -15,6 +15,7 @@ import {
   NoFriendsForModelError,
   NoProvidersConnectedError,
   NoProvidersForModelError,
+  NoProvidersForSchemaError,
   ProviderPayoutsNotEligibleError,
   TargetProviderNotConnectedError,
 } from "./inference-dispatch.server.ts";
@@ -112,6 +113,10 @@ describe("classifyDispatchError", () => {
     assert.equal(
       classifyDispatchError(new ProviderPayoutsNotEligibleError("did:plc:alice")),
       "provider-payouts-not-eligible",
+    );
+    assert.equal(
+      classifyDispatchError(new NoProvidersForSchemaError("foo")),
+      "no-providers-for-schema",
     );
   });
 

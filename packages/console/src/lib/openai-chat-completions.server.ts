@@ -222,6 +222,16 @@ export function dispatchErrorToHttpResponse(errorCode: DispatchErrorCode): {
       // 404 here lines up with what clients expect when they ask
       // for a model the API doesn't know about.
       return { status: 404, type: "invalid_request_error", code: "model_not_found" };
+    case "no-providers-for-schema":
+      // The model exists on the network, but no connected machine can
+      // enforce the requested output schema. 503 (capacity-shaped, may
+      // clear as capable machines come online) rather than 404 — the
+      // model itself is routable without the constraint.
+      return {
+        status: 503,
+        type: "service_unavailable_error",
+        code: "no_providers_for_schema",
+      };
     case "no-friends-available":
       return {
         status: 503,

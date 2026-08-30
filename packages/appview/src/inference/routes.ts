@@ -15,6 +15,7 @@
 // (and thus the dispatch generator) when the client disconnects.
 
 import type { Did } from "@atcute/lexicons";
+import { validateOutputSchema } from "@cocore/sdk/output-schema";
 import type { PublishedRecord, RecordTransport } from "@cocore/sdk/publish";
 import { Headers, HttpRouter, HttpServerRequest, HttpServerResponse } from "@effect/platform";
 import { Effect, Stream } from "effect";
@@ -53,11 +54,19 @@ interface DispatchBody {
   maxTokensOut?: unknown;
   priceCeiling?: unknown;
   targetProviderDid?: unknown;
+  outputSchema?: unknown;
 }
 
 type ParsedDispatch = Omit<DispatchInputs, "did">;
 
-function parseDispatch(body: DispatchBody): ParsedDispatch | string {
+/** Distinct failure shape for a present-but-invalid `outputSchema`, so
+ *  the route answers with the lexicon's `InvalidSchema` error instead of
+ *  the generic `InvalidRequest` a malformed body gets. */
+interface InvalidSchemaFailure {
+  invalidSchema: string;
+}
+
+function parseDispatch(body: DispatchBody): ParsedDispatch | string | InvalidSchemaFailure {
   if (typeof body.model !== "string" || body.model.length === 0) return "model required";
   if (typeof body.prompt !== "string" || body.prompt.length === 0) return "prompt required";
   if (
@@ -81,6 +90,15 @@ function parseDispatch(body: DispatchBody): ParsedDispatch | string {
   if (body.targetProviderDid !== undefined && typeof body.targetProviderDid !== "string") {
     return "targetProviderDid must be a string when provided";
   }
+  // Absent = unconstrained output (existing behavior). Present must be a
+  // valid, self-contained JSON Schema — rejected as InvalidSchema, not
+  // passed along for a provider to trip over mid-stream.
+  let outputSchema: Record<string, unknown> | undefined;
+  if (body.outputSchema !== undefined) {
+    const checked = validateOutputSchema(body.outputSchema);
+    if (!checked.ok) return { invalidSchema: checked.reason };
+    outputSchema = checked.schema;
+  }
   return {
     model: body.model,
     prompt: body.prompt,
@@ -89,6 +107,7 @@ function parseDispatch(body: DispatchBody): ParsedDispatch | string {
     ...(typeof body.targetProviderDid === "string"
       ? { targetProviderDid: body.targetProviderDid }
       : {}),
+    ...(outputSchema ? { outputSchema } : {}),
   };
 }
 
@@ -189,6 +208,9 @@ export function buildInferenceRouter(ctx: InferenceContext): HttpRouter.HttpRout
         const parsed = parseDispatch(parsedBody.right as DispatchBody);
         if (typeof parsed === "string") {
           return err(400, { error: "InvalidRequest", message: parsed });
+        }
+        if ("invalidSchema" in parsed) {
+          return err(400, { error: "InvalidSchema", message: parsed.invalidSchema });
         }
 
         // The AppView publishes the job under the session it owns for this

@@ -47,6 +47,12 @@ export interface DispatchInputs {
   maxTokensOut: number;
   priceCeiling: { amount: number; currency: string };
   targetProviderDid?: string;
+  /** Optional JSON Schema the output must conform to. Already validated
+   *  at the route edge (`validateOutputSchema`); presence restricts
+   *  provider selection to machines advertising structured-output
+   *  support for the model, and rides the `/jobs` body to the provider
+   *  where constrained decoding enforces it. */
+  outputSchema?: Record<string, unknown>;
 }
 
 /** The slice of a provider's indexed profile the credit line needs.
@@ -116,11 +122,21 @@ export class ProviderPayoutsNotEligibleError extends Error {
   }
 }
 
+export class NoProvidersForSchemaError extends Error {
+  readonly model: string;
+  constructor(model: string, detail?: string) {
+    super(detail ?? `no connected provider can enforce an output schema for model '${model}'`);
+    this.name = "NoProvidersForSchemaError";
+    this.model = model;
+  }
+}
+
 /** Stable codes for the error event. The route translates these to SSE
  *  `error` frames; clients switch on them. */
 export type DispatchErrorCode =
   | "no-providers-connected"
   | "no-providers-for-model"
+  | "no-providers-for-schema"
   | "target-provider-not-connected"
   | "provider-payouts-not-eligible"
   | "pds-publish-failed"
@@ -211,6 +227,10 @@ interface AdvisorProviderRow {
   did: string;
   encryptionPubKey: string;
   supportedModels: string[];
+  /** Subset of `supportedModels` whose engine can enforce a
+   *  requester-supplied output JSON Schema. Optional: legacy advisors
+   *  don't expose it, which reads as "no structured-output support". */
+  structuredOutputModels?: string[];
   attestedAt: string | null;
   lastSeen: string;
   /** Per-machine identity (the agent's provider-record rkey). Optional:
@@ -223,6 +243,11 @@ interface AdvisorProviderRow {
 interface PickProviderOptions {
   payoutsEligibleDids: Set<string> | null;
   selfLoopExempt: string | null;
+  /** The dispatch carries an outputSchema: only machines advertising
+   *  structured-output support for the model are eligible. Fails closed
+   *  ({@link NoProvidersForSchemaError}) rather than routing to a
+   *  provider that would serve unconstrained output. */
+  requireStructuredOutput?: boolean;
 }
 
 /** Pure filter — extracted so it's testable without an advisor. */
@@ -281,6 +306,12 @@ async function pickProvider(
     if (!hit) throw new TargetProviderNotConnectedError(targetDid);
     const targetPasses = filterByPayoutsEligibility([hit], options).length > 0;
     if (!targetPasses) throw new ProviderPayoutsNotEligibleError(targetDid);
+    if (options.requireStructuredOutput && !supportsSchema(hit, model)) {
+      throw new NoProvidersForSchemaError(
+        model,
+        `provider ${targetDid} cannot enforce an output schema for model '${model}'`,
+      );
+    }
     return hit;
   }
 
@@ -289,16 +320,27 @@ async function pickProvider(
       ? attested.filter((p) => !excludeDids.has(p.did))
       : attested;
 
-  const fits = pool.filter(
+  let fits = pool.filter(
     (p) => p.supportedModels.length === 0 || p.supportedModels.includes(model),
   );
   if (fits.length === 0) throw new NoProvidersForModelError(model, attested.length);
+  if (options.requireStructuredOutput) {
+    fits = fits.filter((p) => supportsSchema(p, model));
+    if (fits.length === 0) throw new NoProvidersForSchemaError(model);
+  }
   const eligible = filterByPayoutsEligibility(fits, options);
   if (eligible.length === 0) {
     throw new ProviderPayoutsNotEligibleError(fits[0]!.did);
   }
   eligible.sort((a, b) => Date.parse(b.lastSeen) - Date.parse(a.lastSeen));
   return eligible[0]!;
+}
+
+/** Whether a provider row advertises structured-output (schema
+ *  enforcement) support for `model`. Legacy advisors omit the field →
+ *  no support. */
+function supportsSchema(row: AdvisorProviderRow, model: string): boolean {
+  return row.structuredOutputModels?.includes(model) ?? false;
 }
 
 function decodeBase64(s: string): Uint8Array {
@@ -350,6 +392,7 @@ interface SseEvent {
 export function classifyDispatchError(e: unknown): DispatchErrorCode {
   if (e instanceof NoProvidersConnectedError) return "no-providers-connected";
   if (e instanceof NoProvidersForModelError) return "no-providers-for-model";
+  if (e instanceof NoProvidersForSchemaError) return "no-providers-for-schema";
   if (e instanceof TargetProviderNotConnectedError) return "target-provider-not-connected";
   if (e instanceof ProviderPayoutsNotEligibleError) return "provider-payouts-not-eligible";
   return "advisor-transport";
@@ -404,6 +447,9 @@ export async function* runDispatch(
         maxTokensOut: input.maxTokensOut,
         priceCeiling: input.priceCeiling,
         exchangeDid: deps.exchangeDid,
+        // Stamps outputSchemaCommitment onto the job record so the
+        // receipt chain commits to the constraint the output ran under.
+        ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
       },
     });
   } catch (e) {
@@ -439,7 +485,11 @@ export async function* runDispatch(
         deps.advisorUrl,
         input.model,
         input.targetProviderDid,
-        { payoutsEligibleDids: null, selfLoopExempt: null },
+        {
+          payoutsEligibleDids: null,
+          selfLoopExempt: null,
+          requireStructuredOutput: input.outputSchema !== undefined,
+        },
         excludeDids,
       );
     } catch (e) {
@@ -490,6 +540,7 @@ export async function* runDispatch(
         ciphertext: [...candidateCiphertext],
         sessionId,
         targetProviderDid: candidate.did,
+        ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
       }),
     });
 
