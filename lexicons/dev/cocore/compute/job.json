@@ -36,6 +36,12 @@
             "format": "uri",
             "description": "Optional URL where the encrypted prompt blob can be fetched. May be a PDS blob (at://...) or any other content-addressed URL. The commitment is what matters; this is a convenience pointer."
           },
+          "outputSchemaCommitment": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "description": "SHA-256 (lowercase hex, no prefix) over the canonical JSON bytes of the JSON Schema the requester constrained the output to (keys sorted lexicographically, no insignificant whitespace, ECMAScript number serialization). Present only when the job constrained output to a schema; lets a requester holding the schema verify offline that the receipt's output was produced under this exact constraint. Absent means the output was unconstrained."
+          },
           "maxTokensOut": {
             "type": "integer",
             "minimum": 1,

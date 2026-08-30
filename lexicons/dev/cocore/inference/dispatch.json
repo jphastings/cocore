@@ -23,6 +23,10 @@
               }
             },
             "targetProviderDid": { "type": "string", "format": "did", "description": "Pin dispatch to a specific provider DID instead of letting the advisor route." },
+            "outputSchema": {
+              "type": "unknown",
+              "description": "Optional JSON Schema (draft 2020-12) the model's output must conform to. When present, the provider constrains decoding so the completion parses as an instance of this schema, and routing considers only providers that advertise structured-output support for the model (failing closed with `no-providers-for-schema` rather than silently ignoring the constraint). Must be a JSON object that validates against the JSON Schema meta-schema; anything else is rejected with `InvalidSchema`. Absent means unconstrained output (existing behavior). The published job record commits to the schema via `outputSchemaCommitment`."
+            },
             "requireConfidential": { "type": "boolean", "description": "Demand the `attested-confidential` tier: the chosen provider must present a verified, signing-key-bound Apple MDA chain, a known-good measured cdHash, the hardened-runtime posture, and a fresh enclave-signed ephemeral session key bound to `nonce`. If no eligible provider is available the request fails closed with `ConfidentialUnavailable` rather than silently downgrading to best-effort. Optional / additive; absent or false means best-effort." },
             "nonce": { "type": "string", "minLength": 32, "maxLength": 64, "description": "Fresh lowercase-hex freshness challenge (>=16 random bytes) supplied by the caller when `requireConfidential` is set. The provider's enclave signs (ephemeralPubKey || nonce || attestationCid) so the caller can prove the ephemeral seal key was minted for THIS request and is not replayed. Required when requireConfidential is true; ignored otherwise." }
           }
@@ -35,6 +39,7 @@
       "errors": [
         { "name": "AuthRequired", "description": "The caller is not authenticated." },
         { "name": "InvalidRequest", "description": "The body failed validation." },
+        { "name": "InvalidSchema", "description": "outputSchema was provided but is not a valid JSON Schema (or exceeds the size limit)." },
         { "name": "ConfidentialUnavailable", "description": "requireConfidential was set but no provider could satisfy the attested-confidential tier (no verified+bound MDA chain, cdHash not in the known-good set, posture failed, or the ephemeral session handshake did not verify). The request was NOT downgraded; no prompt was sealed." }
       ]
     }

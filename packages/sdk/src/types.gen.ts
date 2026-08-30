@@ -152,6 +152,7 @@ export interface JobRecord {
   model: string;
   inputCommitment: string;
   inputCipherURL?: string;
+  outputSchemaCommitment?: string;
   maxTokensOut: number;
   priceCeiling: Money;
   acceptedProviders?: string[];
